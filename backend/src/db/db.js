@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { Pool } = require('pg');
 const bcrypt = require('bcryptjs');
-const logger = require('./logger');
+const logger = require('../logger');
 
 const databaseUrl = process.env.DATABASE_URL;
 

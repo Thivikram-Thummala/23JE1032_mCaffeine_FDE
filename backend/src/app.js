@@ -2,7 +2,9 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const logger = require('./logger');
-const { checkDbHealth } = require('./db');
+const { checkDbHealth } = require('./db/db');
+const authRoutes = require('./routes/authRoutes');
+const poRoutes = require('./routes/poRoutes');
 
 const app = express();
 
@@ -35,6 +37,9 @@ app.get('/health', async (req, res) => {
     });
   }
 });
+
+app.use('/api/auth', authRoutes);
+app.use('/api/pos', poRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Route not found' });
