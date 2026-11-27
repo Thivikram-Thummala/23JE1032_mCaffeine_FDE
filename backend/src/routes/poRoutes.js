@@ -1,6 +1,8 @@
 const express = require('express');
 const { pool, query } = require('../db/db');
 const { authenticate, requireRole, hasRole } = require('../middleware');
+const { validatePo } = require('../services/validator');
+const { getSignedPdfUrl } = require('../services/storage');
 const logger = require('../logger');
 
 const router = express.Router();
@@ -38,7 +40,9 @@ async function fetchPoDetails(poId) {
 
   if (poResult.rows.length === 0) return null;
 
-  const [itemsResult, actionsResult] = await Promise.all([
+  const po = poResult.rows[0];
+
+  const [itemsResult, actionsResult, pdfUrl] = await Promise.all([
     query(
       `SELECT id, po_id, sku, description, quantity, unit_price, line_total, sort_order
        FROM po_line_items
@@ -54,12 +58,27 @@ async function fetchPoDetails(poId) {
        ORDER BY a.created_at ASC, a.id ASC`,
       [poId]
     ),
+    po.pdf_storage_key ? getSignedPdfUrl(po.pdf_storage_key) : Promise.resolve(null),
   ]);
 
+  const validation = validatePo({
+    po_number: po.po_number,
+    po_date: po.po_date,
+    vendor_name: po.vendor_name,
+    document_total: po.document_total,
+    line_items: itemsResult.rows,
+  });
+
   return {
-    po: poResult.rows[0],
+    po,
     line_items: itemsResult.rows,
     actions: actionsResult.rows,
+    pdf_url: pdfUrl,
+    validation: {
+      valid: validation.valid,
+      errors: validation.errors,
+      warnings: validation.warnings,
+    },
   };
 }
 
@@ -99,7 +118,7 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-// View a single PO with line items and action history
+// View a single PO with line items, action history, validation, and signed PDF URL
 router.get('/:id', async (req, res, next) => {
   try {
     const poId = parsePoId(req.params.id);
@@ -122,16 +141,13 @@ router.get('/:id', async (req, res, next) => {
 router.post('/', requireRole('CREATOR'), async (req, res, next) => {
   const client = await pool.connect();
   try {
-    const {
-      po_number,
-      po_date,
-      vendor_name,
-      document_total,
-      calculated_total,
-      totals_match = false,
-      extraction_method = 'manual',
-      line_items = [],
-    } = req.body;
+    const validation = validatePo(req.body);
+    const norm = validation.normalized;
+    const extractionMethod = ['text_layer', 'manual', 'manual_unreadable'].includes(
+      req.body.extraction_method
+    )
+      ? req.body.extraction_method
+      : 'manual';
 
     await client.query('BEGIN');
 
@@ -143,36 +159,34 @@ router.post('/', requireRole('CREATOR'), async (req, res, next) => {
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'DRAFT', $8)
        RETURNING *`,
       [
-        normalizePoNumber(po_number),
-        po_date || null,
-        vendor_name ? String(vendor_name).trim() : null,
-        document_total ?? null,
-        calculated_total ?? null,
-        Boolean(totals_match),
-        extraction_method,
+        normalizePoNumber(norm.po_number),
+        norm.po_date,
+        norm.vendor_name,
+        norm.document_total,
+        norm.calculated_total,
+        norm.totals_match,
+        extractionMethod,
         req.user.id,
       ]
     );
 
     const po = insertPo.rows[0];
 
-    if (Array.isArray(line_items)) {
-      for (let i = 0; i < line_items.length; i += 1) {
-        const item = line_items[i] || {};
-        await client.query(
-          `INSERT INTO po_line_items (po_id, sku, description, quantity, unit_price, line_total, sort_order)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-          [
-            po.id,
-            item.sku ?? null,
-            item.description ?? null,
-            item.quantity ?? null,
-            item.unit_price ?? null,
-            item.line_total ?? null,
-            i,
-          ]
-        );
-      }
+    for (let i = 0; i < norm.line_items.length; i += 1) {
+      const item = norm.line_items[i];
+      await client.query(
+        `INSERT INTO po_line_items (po_id, sku, description, quantity, unit_price, line_total, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          po.id,
+          item.sku,
+          item.description,
+          item.quantity,
+          item.unit_price,
+          item.line_total,
+          i,
+        ]
+      );
     }
 
     await client.query('COMMIT');
@@ -181,7 +195,14 @@ router.post('/', requireRole('CREATOR'), async (req, res, next) => {
   } catch (err) {
     await client.query('ROLLBACK');
     if (err.code === '23505') {
-      return res.status(409).json({ error: 'This PO number already exists' });
+      return res.status(409).json({
+        error: 'This PO number already exists',
+        validation: {
+          valid: false,
+          errors: { po_number: 'This PO number already exists' },
+          warnings: [],
+        },
+      });
     }
     return next(err);
   } finally {
@@ -216,51 +237,63 @@ router.patch('/:id', requireRole('CREATOR'), async (req, res, next) => {
       return res.status(409).json({ error: 'Only DRAFT or REJECTED purchase orders can be edited' });
     }
 
-    const {
-      po_number,
-      po_date,
-      vendor_name,
-      document_total,
-      calculated_total,
-      totals_match,
-      line_items,
-    } = req.body;
+    const existingItemsRes = await client.query(
+      `SELECT sku, description, quantity, unit_price, line_total
+       FROM po_line_items
+       WHERE po_id = $1
+       ORDER BY sort_order ASC, id ASC`,
+      [poId]
+    );
+
+    const mergedInput = {
+      po_number: req.body.po_number !== undefined ? req.body.po_number : po.po_number,
+      po_date: req.body.po_date !== undefined ? req.body.po_date : po.po_date,
+      vendor_name: req.body.vendor_name !== undefined ? req.body.vendor_name : po.vendor_name,
+      document_total:
+        req.body.document_total !== undefined ? req.body.document_total : po.document_total,
+      line_items: Array.isArray(req.body.line_items)
+        ? req.body.line_items
+        : existingItemsRes.rows,
+    };
+
+    const validation = validatePo(mergedInput);
+    const norm = validation.normalized;
 
     await client.query(
       `UPDATE purchase_orders
-       SET po_number = COALESCE($2, po_number),
-           po_date = COALESCE($3, po_date),
-           vendor_name = COALESCE($4, vendor_name),
-           document_total = COALESCE($5, document_total),
-           calculated_total = COALESCE($6, calculated_total),
-           totals_match = COALESCE($7, totals_match),
+       SET po_number = $2,
+           po_date = $3,
+           vendor_name = $4,
+           document_total = $5,
+           calculated_total = $6,
+           totals_match = $7,
            updated_at = NOW()
        WHERE id = $1`,
       [
         poId,
-        po_number !== undefined ? normalizePoNumber(po_number) : null,
-        po_date !== undefined ? po_date || null : null,
-        vendor_name !== undefined ? String(vendor_name).trim() : null,
-        document_total !== undefined ? document_total : null,
-        calculated_total !== undefined ? calculated_total : null,
-        totals_match !== undefined ? Boolean(totals_match) : null,
+        normalizePoNumber(norm.po_number),
+        norm.po_date,
+        norm.vendor_name,
+        norm.document_total,
+        norm.calculated_total,
+        norm.totals_match,
       ]
     );
 
-    if (Array.isArray(line_items)) {
+    if (Array.isArray(req.body.line_items)) {
       await client.query('DELETE FROM po_line_items WHERE po_id = $1', [poId]);
-      for (let i = 0; i < line_items.length; i += 1) {
-        const item = line_items[i] || {};
+      for (let i = 0; i < norm.line_items.length; i += 1) {
+        const item = norm.line_items[i];
         await client.query(
           `INSERT INTO po_line_items (po_id, sku, description, quantity, unit_price, line_total, sort_order)
            VALUES ($1, $2, $3, $4, $5, $6, $7)`,
           [
             poId,
-            item.sku ?? null,
-            item.description ?? null,
-            item.quantity ?? null,
-            item.unit_price ?? null,
-            item.line_total ?? null,
+            item.sku,
+            item.description,
+            item.quantity,
+            item.unit_price,
+            item.line_total,
             i,
           ]
         );
@@ -273,7 +306,14 @@ router.patch('/:id', requireRole('CREATOR'), async (req, res, next) => {
   } catch (err) {
     await client.query('ROLLBACK');
     if (err.code === '23505') {
-      return res.status(409).json({ error: 'This PO number already exists' });
+      return res.status(409).json({
+        error: 'This PO number already exists',
+        validation: {
+          valid: false,
+          errors: { po_number: 'This PO number already exists' },
+          warnings: [],
+        },
+      });
     }
     return next(err);
   } finally {
@@ -308,23 +348,49 @@ router.post('/:id/submit', requireRole('CREATOR'), async (req, res, next) => {
       return res.status(409).json({ error: 'Only DRAFT or REJECTED purchase orders can be submitted' });
     }
 
-    if (!po.po_number || !po.po_date || !po.vendor_name || po.document_total === null) {
+    const itemsRes = await client.query(
+      `SELECT sku, description, quantity, unit_price, line_total
+       FROM po_line_items
+       WHERE po_id = $1
+       ORDER BY sort_order ASC, id ASC`,
+      [poId]
+    );
+
+    const validation = validatePo({
+      po_number: po.po_number,
+      po_date: po.po_date,
+      vendor_name: po.vendor_name,
+      document_total: po.document_total,
+      line_items: itemsRes.rows,
+    });
+
+    if (!validation.valid) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'PO number, date, vendor, and total are required before submitting' });
+      return res.status(400).json({
+        error: 'Please fix the highlighted errors before submitting',
+        validation: {
+          valid: false,
+          errors: validation.errors,
+          warnings: validation.warnings,
+        },
+      });
     }
 
     const actionType = po.status === 'REJECTED' ? 'RESUBMIT' : 'SUBMIT';
+    const norm = validation.normalized;
 
     const updated = await client.query(
       `UPDATE purchase_orders
        SET status = 'SUBMITTED',
+           calculated_total = $3,
+           totals_match = $4,
            rejection_reason = NULL,
            updated_at = NOW()
        WHERE id = $1
          AND created_by = $2
          AND status IN ('DRAFT', 'REJECTED')
        RETURNING *`,
-      [poId, req.user.id]
+      [poId, req.user.id, norm.calculated_total, norm.totals_match]
     );
 
     if (updated.rowCount === 0) {
