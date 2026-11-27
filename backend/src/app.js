@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const logger = require('./logger');
 const { checkDbHealth } = require('./db');
 
 const app = express();
@@ -26,7 +27,7 @@ app.get('/health', async (req, res) => {
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
-    console.error(`[${new Date().toISOString()}] Health check failed: ${err.message}`);
+    logger.error({ err: err.message }, 'Health check failed');
     res.status(503).json({
       status: 'error',
       db: 'unreachable',
@@ -40,7 +41,10 @@ app.use((req, res) => {
 });
 
 app.use((err, req, res, next) => {
-  console.error(`[${new Date().toISOString()}] Unhandled error on ${req.method} ${req.originalUrl}: ${err.message}`);
+  logger.error(
+    { err: err.message, method: req.method, url: req.originalUrl },
+    'Unhandled request error'
+  );
   res.status(err.status || 500).json({
     error: err.status && err.status < 500 ? err.message : 'Something went wrong. Please try again.',
   });
@@ -50,7 +54,7 @@ const PORT = Number(process.env.PORT) || 5000;
 
 if (require.main === module) {
   app.listen(PORT, () => {
-    console.log(`[${new Date().toISOString()}] Server listening on port ${PORT}`);
+    logger.info({ port: PORT }, 'Server listening');
   });
 }
 
