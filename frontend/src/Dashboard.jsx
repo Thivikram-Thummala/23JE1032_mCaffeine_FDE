@@ -6,7 +6,6 @@ import {
   formatINR,
   getDecisions,
   getPos,
-  validatePoClient,
 } from './api';
 import PoForm from './components/PoForm';
 import UploadPoModal from './components/UploadPoModal';
@@ -125,18 +124,14 @@ export default function Dashboard({ user, view, onSelectPo }) {
       line_items: cleanedItems,
     };
 
-    const clientCheck = validatePoClient(payload);
-    if (!clientCheck.valid) {
-      setFieldErrors(clientCheck.errors);
-      setCreateError('Please fix the highlighted fields before saving.');
-      return;
-    }
-
     setCreating(true);
     try {
       const data = await createPo(payload);
       setPos((prev) => [data.po, ...prev]);
       setShowCreateModal(false);
+      if (!data.validation?.valid) {
+        onSelectPo(data.po.id, { autoEdit: true });
+      }
     } catch (err) {
       setCreateError(err.message || 'Could not save Purchase Order.');
       if (err.data?.validation?.errors) {
@@ -151,12 +146,13 @@ export default function Dashboard({ user, view, onSelectPo }) {
     setShowUploadModal(false);
     if (data?.po) {
       setPos((prev) => [data.po, ...prev]);
-      onSelectPo(data.po.id);
+      const shouldAutoEdit = !data.readable || !data.validation?.valid;
+      onSelectPo(data.po.id, { autoEdit: shouldAutoEdit });
     }
   }
 
   const filteredPos =
-    view === 'decided' || statusFilter === 'All'
+    !isCreator || view === 'decided' || statusFilter === 'All'
       ? pos
       : pos.filter((p) => p.status === statusFilter);
 
@@ -190,7 +186,7 @@ export default function Dashboard({ user, view, onSelectPo }) {
         )}
       </div>
 
-      {view === 'dashboard' && (
+      {view === 'dashboard' && isCreator && (
         <div className="filter-tabs" role="tablist">
           {STATUS_TABS.map((status) => {
             const count =

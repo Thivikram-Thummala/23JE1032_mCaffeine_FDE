@@ -10,6 +10,7 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [activeView, setActiveView] = useState('dashboard');
   const [selectedPoId, setSelectedPoId] = useState(null);
+  const [autoEditOnOpen, setAutoEditOnOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -51,9 +52,15 @@ export default function App() {
     setSelectedPoId(null);
   }
 
+  function handleSelectPo(id, options = {}) {
+    setAutoEditOnOpen(Boolean(options.autoEdit));
+    setSelectedPoId(id);
+  }
+
   function switchView(view) {
     setActiveView(view);
     setSelectedPoId(null);
+    setAutoEditOnOpen(false);
   }
 
   if (checkingAuth) {
@@ -126,14 +133,18 @@ export default function App() {
           <PODetail
             poId={selectedPoId}
             user={user}
+            autoEdit={autoEditOnOpen}
             backLabel={activeView === 'decided' ? 'Past Decisions' : 'Dashboard'}
-            onBack={() => setSelectedPoId(null)}
+            onBack={() => {
+              setSelectedPoId(null);
+              setAutoEditOnOpen(false);
+            }}
           />
         ) : (
           <Dashboard
             user={user}
             view={activeView}
-            onSelectPo={(id) => setSelectedPoId(id)}
+            onSelectPo={handleSelectPo}
           />
         )}
       </main>

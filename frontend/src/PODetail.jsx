@@ -8,7 +8,6 @@ import {
   rejectPo,
   submitPo,
   updatePo,
-  validatePoClient,
 } from './api';
 import PoForm from './components/PoForm';
 
@@ -33,7 +32,7 @@ function getTransitionLabel(action) {
   }
 }
 
-export default function PODetail({ poId, user, backLabel, onBack }) {
+export default function PODetail({ poId, user, autoEdit = false, backLabel, onBack }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -54,26 +53,8 @@ export default function PODetail({ poId, user, backLabel, onBack }) {
   const [rejectReason, setRejectReason] = useState('');
   const [rejectError, setRejectError] = useState('');
 
-  async function loadPo() {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await getPo(poId);
-      setData(res);
-    } catch (err) {
-      setError(err.message || 'Failed to load Purchase Order.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    loadPo();
-  }, [poId]);
-
-  function startEdit() {
-    if (!data) return;
-    const { po, line_items } = data;
+  function populateEditFields(res) {
+    const { po, line_items, validation } = res;
     setPoNumber(po.po_number || '');
     setPoDate(toIsoInputDate(po.po_date));
     setVendorName(po.vendor_name || '');
@@ -87,8 +68,36 @@ export default function PODetail({ poId, user, backLabel, onBack }) {
         line_total: item.line_total ?? '',
       }))
     );
-    setFieldErrors({});
+    setFieldErrors(validation?.errors || {});
     setEditError('');
+  }
+
+  async function loadPo() {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await getPo(poId);
+      setData(res);
+      const isOwner = res.po.created_by === user.id;
+      const isEditable = res.po.status === 'DRAFT' || res.po.status === 'REJECTED';
+      if (autoEdit && isOwner && isEditable) {
+        populateEditFields(res);
+        setEditing(true);
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to load Purchase Order.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadPo();
+  }, [poId]);
+
+  function startEdit() {
+    if (!data) return;
+    populateEditFields(data);
     setEditing(true);
   }
 
@@ -141,17 +150,11 @@ export default function PODetail({ poId, user, backLabel, onBack }) {
       line_items: cleanedItems,
     };
 
-    const clientCheck = validatePoClient(payload);
-    if (!clientCheck.valid) {
-      setFieldErrors(clientCheck.errors);
-      setEditError('Please fix the highlighted fields before saving.');
-      return;
-    }
-
     setActionBusy(true);
     try {
       const updated = await updatePo(poId, payload);
       setData(updated);
+      setFieldErrors(updated.validation?.errors || {});
       setEditing(false);
     } catch (err) {
       setEditError(err.message || 'Failed to save changes.');
