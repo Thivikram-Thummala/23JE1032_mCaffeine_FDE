@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node src/app.js",
     "dev": "node --watch src/app.js",
+    "test": "node --test",
     "db:setup": "node -e \"require('dotenv').config(); require('./src/db/db').initSchemaAndSeed().then(() => { console.log('Schema and seed complete'); process.exit(0); }).catch((e) => { console.error(e.message); process.exit(1); })\""
   },
   "dependencies": {
