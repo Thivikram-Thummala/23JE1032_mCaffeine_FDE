@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
 import { getMe, logout } from './api';
 import Login from './Login';
+import Dashboard from './Dashboard';
+import PODetail from './PODetail';
 
 export default function App() {
   const [user, setUser] = useState(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authError, setAuthError] = useState('');
   const [activeView, setActiveView] = useState('dashboard');
+  const [selectedPoId, setSelectedPoId] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -38,12 +41,19 @@ export default function App() {
     setUser(loggedInUser);
     setAuthError('');
     setActiveView('dashboard');
+    setSelectedPoId(null);
   }
 
   function handleLogout() {
     logout();
     setUser(null);
     setActiveView('dashboard');
+    setSelectedPoId(null);
+  }
+
+  function switchView(view) {
+    setActiveView(view);
+    setSelectedPoId(null);
   }
 
   if (checkingAuth) {
@@ -80,7 +90,7 @@ export default function App() {
             <button
               type="button"
               className={`nav-link ${activeView === 'dashboard' ? 'active' : ''}`}
-              onClick={() => setActiveView('dashboard')}
+              onClick={() => switchView('dashboard')}
             >
               Dashboard
             </button>
@@ -88,7 +98,7 @@ export default function App() {
               <button
                 type="button"
                 className={`nav-link ${activeView === 'decided' ? 'active' : ''}`}
-                onClick={() => setActiveView('decided')}
+                onClick={() => switchView('decided')}
               >
                 Past Decisions
               </button>
@@ -112,24 +122,20 @@ export default function App() {
       </header>
 
       <main className="page-container">
-        <div className="card">
-          {activeView === 'dashboard' ? (
-            <>
-              <h2>Dashboard</h2>
-              <p className="muted-text">
-                Signed in as <strong>{user.username}</strong>. Purchase Order list and upload
-                workflow will appear here next.
-              </p>
-            </>
-          ) : (
-            <>
-              <h2>Past Decisions</h2>
-              <p className="muted-text">
-                Approved and rejected Purchase Orders you decided will appear here next.
-              </p>
-            </>
-          )}
-        </div>
+        {selectedPoId ? (
+          <PODetail
+            poId={selectedPoId}
+            user={user}
+            backLabel={activeView === 'decided' ? 'Past Decisions' : 'Dashboard'}
+            onBack={() => setSelectedPoId(null)}
+          />
+        ) : (
+          <Dashboard
+            user={user}
+            view={activeView}
+            onSelectPo={(id) => setSelectedPoId(id)}
+          />
+        )}
       </main>
     </div>
   );

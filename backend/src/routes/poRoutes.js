@@ -21,8 +21,12 @@ function normalizePoNumber(val) {
 }
 
 function canViewPo(user, po) {
+  // Creators can see their own POs in any status
   if (po.created_by === user.id) return true;
+  // Approvers can see SUBMITTED POs (pending queue)
   if (hasRole(user, 'APPROVER') && po.status === 'SUBMITTED') return true;
+  // Approvers can see POs they personally decided (APPROVED/REJECTED)
+  if (hasRole(user, 'APPROVER') && po.decided_by === user.id) return true;
   return false;
 }
 
@@ -120,7 +124,7 @@ router.get('/', async (req, res, next) => {
 
 // Approver: fetch all POs decided by them (APPROVED or REJECTED)
 // Must be defined before /:id to avoid "decided" being parsed as an id
-router.get('/decided', requireRole('APPROVER'), async (req, res, next) => {
+router.get('/decisions', requireRole('APPROVER'), async (req, res, next) => {
   try {
     const { rows } = await query(
       `SELECT po.*, creator.username AS creator_username
@@ -149,7 +153,7 @@ router.get('/:id', async (req, res, next) => {
     // Cheap access check first — avoids fetching line items, actions, signed URL
     // for POs the user has no right to see
     const accessCheck = await query(
-      'SELECT id, created_by, status FROM purchase_orders WHERE id = $1',
+      'SELECT id, created_by, status, decided_by FROM purchase_orders WHERE id = $1',
       [poId]
     );
 
