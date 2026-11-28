@@ -1,11 +1,39 @@
 const express = require('express');
+const multer = require('multer');
 const { pool, query } = require('../db/db');
 const { authenticate, requireRole, hasRole } = require('../middleware');
 const { validatePo } = require('../services/validator');
-const { getSignedPdfUrl } = require('../services/storage');
+const { uploadPdf, getSignedPdfUrl, deletePdf } = require('../services/storage');
+const { parsePdfBuffer } = require('../services/pdfParser');
 const logger = require('../logger');
 
 const router = express.Router();
+
+// Multer configuration for file uploads
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const isPdfMime = file.mimetype === 'application/pdf';
+    const isPdfName = String(file.originalname || '').toLowerCase().endsWith('.pdf');
+    if (isPdfMime || isPdfName) {
+      return cb(null, true);
+    }
+    const err = new Error('Only PDF files are allowed');
+    err.status = 400;
+    return cb(err);
+  },
+});
+
+function handlePdfUpload(req, res, next) {
+  upload.single('file')(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(400).json({ error: 'PDF file must be 5 MB or less' });
+    }
+    return res.status(err.status || 400).json({ error: err.message || 'Invalid file upload' });
+  });
+}
 
 router.use(authenticate);
 
@@ -166,6 +194,148 @@ router.get('/:id', async (req, res, next) => {
     return res.status(200).json(details);
   } catch (err) {
     return next(err);
+  }
+});
+
+// Upload a PDF PO: parse text layer -> pre-check duplicate -> store in Supabase -> create DRAFT
+router.post('/upload', requireRole('CREATOR'), handlePdfUpload, async (req, res, next) => {
+  if (!req.file || !req.file.buffer) {
+    return res.status(400).json({ error: 'Please attach a PDF file' });
+  }
+
+  // Verify PDF magic bytes (%PDF-)
+  const headerSig = req.file.buffer.subarray(0, 5).toString('ascii');
+  if (headerSig !== '%PDF-') {
+    return res.status(400).json({ error: 'Uploaded file is not a valid PDF' });
+  }
+
+  let uploadedStorageKey = null;
+  const client = await pool.connect();
+
+  try {
+    const parsed = await parsePdfBuffer(req.file.buffer);
+
+    // Pre-check duplicate PO number before uploading to Supabase Storage
+    if (parsed.readable && parsed.data?.po_number) {
+      const candidateNumber = normalizePoNumber(parsed.data.po_number);
+      if (candidateNumber) {
+        const dup = await query(
+          'SELECT 1 FROM purchase_orders WHERE po_number = $1 LIMIT 1',
+          [candidateNumber]
+        );
+        if (dup.rowCount > 0) {
+          return res.status(409).json({
+            error: 'This PO number already exists',
+            validation: {
+              valid: false,
+              errors: { po_number: 'This PO number already exists' },
+              warnings: [],
+            },
+          });
+        }
+      }
+    }
+
+    const stored = await uploadPdf({
+      buffer: req.file.buffer,
+      originalName: req.file.originalname,
+      userId: req.user.id,
+    });
+    uploadedStorageKey = stored.storageKey;
+
+    await client.query('BEGIN');
+
+    if (parsed.readable && parsed.data) {
+      const validation = validatePo(parsed.data);
+      const norm = validation.normalized;
+
+      const insertPo = await client.query(
+        `INSERT INTO purchase_orders (
+           po_number, po_date, vendor_name, document_total, calculated_total,
+           totals_match, extraction_method, pdf_storage_key, pdf_original_name,
+           status, created_by
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, 'text_layer', $7, $8, 'DRAFT', $9)
+         RETURNING *`,
+        [
+          normalizePoNumber(norm.po_number),
+          norm.po_date,
+          norm.vendor_name,
+          norm.document_total,
+          norm.calculated_total,
+          norm.totals_match,
+          stored.storageKey,
+          stored.originalName,
+          req.user.id,
+        ]
+      );
+
+      const po = insertPo.rows[0];
+      for (let i = 0; i < norm.line_items.length; i += 1) {
+        const item = norm.line_items[i];
+        await client.query(
+          `INSERT INTO po_line_items (po_id, sku, description, quantity, unit_price, line_total, sort_order)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            po.id,
+            item.sku,
+            item.description,
+            item.quantity,
+            item.unit_price,
+            item.line_total,
+            i,
+          ]
+        );
+      }
+
+      await client.query('COMMIT');
+      logger.info({ poId: po.id, userId: req.user.id, method: 'text_layer' }, 'PO uploaded and parsed');
+      const details = await fetchPoDetails(po.id);
+      return res.status(201).json({
+        ...details,
+        readable: true,
+        message: null,
+      });
+    }
+
+    // Unreadable / garbled / scanned PDF -> store file, create empty DRAFT for manual entry
+    const insertUnreadable = await client.query(
+      `INSERT INTO purchase_orders (
+         extraction_method, pdf_storage_key, pdf_original_name, status, created_by
+       )
+       VALUES ('manual_unreadable', $1, $2, 'DRAFT', $3)
+       RETURNING *`,
+      [stored.storageKey, stored.originalName, req.user.id]
+    );
+
+    const po = insertUnreadable.rows[0];
+    await client.query('COMMIT');
+    logger.info({ poId: po.id, userId: req.user.id, method: 'manual_unreadable' }, 'Unreadable PDF stored for manual entry');
+
+    const details = await fetchPoDetails(po.id);
+    return res.status(201).json({
+      ...details,
+      readable: false,
+      message: parsed.message,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (uploadedStorageKey) {
+      await deletePdf(uploadedStorageKey);
+    }
+    if (err.code === '23505') {
+      return res.status(409).json({
+        error: 'This PO number already exists',
+        validation: {
+          valid: false,
+          errors: { po_number: 'This PO number already exists' },
+          warnings: [],
+        },
+      });
+    }
+    return next(err);
+  } finally {
+    client.release();
   }
 });
 
