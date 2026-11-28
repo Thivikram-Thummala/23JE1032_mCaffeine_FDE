@@ -118,6 +118,26 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+// Approver: fetch all POs decided by them (APPROVED or REJECTED)
+// Must be defined before /:id to avoid "decided" being parsed as an id
+router.get('/decided', requireRole('APPROVER'), async (req, res, next) => {
+  try {
+    const { rows } = await query(
+      `SELECT po.*, creator.username AS creator_username
+       FROM purchase_orders po
+       JOIN users creator ON creator.id = po.created_by
+       WHERE po.decided_by = $1
+         AND po.status IN ('APPROVED', 'REJECTED')
+       ORDER BY po.decided_at DESC, po.id DESC`,
+      [req.user.id]
+    );
+
+    return res.status(200).json({ pos: rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // View a single PO with line items, action history, validation, and signed PDF URL
 router.get('/:id', async (req, res, next) => {
   try {
@@ -126,11 +146,19 @@ router.get('/:id', async (req, res, next) => {
       return res.status(400).json({ error: 'Invalid purchase order ID' });
     }
 
-    const details = await fetchPoDetails(poId);
-    if (!details || !canViewPo(req.user, details.po)) {
+    // Cheap access check first — avoids fetching line items, actions, signed URL
+    // for POs the user has no right to see
+    const accessCheck = await query(
+      'SELECT id, created_by, status FROM purchase_orders WHERE id = $1',
+      [poId]
+    );
+
+    if (accessCheck.rows.length === 0 || !canViewPo(req.user, accessCheck.rows[0])) {
       return res.status(404).json({ error: 'Purchase order not found' });
     }
 
+    // Access confirmed — now fetch full details
+    const details = await fetchPoDetails(poId);
     return res.status(200).json(details);
   } catch (err) {
     return next(err);
