@@ -1,50 +1,21 @@
 import { useEffect, useState } from 'react';
 import {
   approvePo,
+  formatDateDDMMYYYY,
+  formatDateTime,
+  formatINR,
   getPo,
   rejectPo,
   submitPo,
   updatePo,
   validatePoClient,
 } from './api';
-
-function formatDateDDMMYYYY(value) {
-  if (!value) return '—';
-  const str = String(value);
-  const match = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (match) return `${match[3]}-${match[2]}-${match[1]}`;
-  const d = new Date(str);
-  if (Number.isNaN(d.getTime())) return str;
-  return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(
-    2,
-    '0'
-  )}-${d.getFullYear()}`;
-}
+import PoForm from './components/PoForm';
 
 function toIsoInputDate(value) {
   if (!value) return '';
   const match = String(value).match(/^(\d{4}-\d{2}-\d{2})/);
   return match ? match[1] : '';
-}
-
-function formatDateTime(value) {
-  if (!value) return '—';
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return String(value);
-  return `${formatDateDDMMYYYY(d.toISOString())} ${d.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-  })}`;
-}
-
-function formatINR(value) {
-  if (value === null || value === undefined || value === '') return '—';
-  const num = Number(value);
-  if (Number.isNaN(num)) return String(value);
-  return `₹${num.toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
 }
 
 function getTransitionLabel(action) {
@@ -357,6 +328,13 @@ export default function PODetail({ poId, user, backLabel, onBack }) {
         </div>
       </div>
 
+      {po.extraction_method === 'manual_unreadable' && !po.po_number && (
+        <div className="alert-warning" role="status">
+          This PDF can&apos;t be read automatically (scanned or garbled text layer). Open the
+          original PDF above and click <strong>Edit</strong> to enter the PO details manually.
+        </div>
+      )}
+
       {canApproverView && isOwner && (
         <div className="alert-info">Self-approval is disabled for your own Purchase Order.</div>
       )}
@@ -410,213 +388,31 @@ export default function PODetail({ poId, user, backLabel, onBack }) {
       )}
 
       {editing ? (
-        <form onSubmit={handleSaveEdit} className="edit-section">
+        <div className="edit-section">
           <h3>Edit Draft</h3>
-          {editError && (
-            <div className="alert-error" role="alert">
-              {editError}
-            </div>
-          )}
-
-          <div className="modal-grid">
-            <div className="form-group">
-              <label htmlFor="edit-po-number">PO Number</label>
-              <input
-                id="edit-po-number"
-                type="text"
-                className={`form-control ${fieldErrors.po_number ? 'input-error' : ''}`}
-                value={poNumber}
-                onChange={(e) => {
-                  setPoNumber(e.target.value);
-                  clearFieldError('po_number');
-                }}
-              />
-              {fieldErrors.po_number && (
-                <div className="field-error">{fieldErrors.po_number}</div>
-              )}
-            </div>
-            <div className="form-group">
-              <label htmlFor="edit-po-date">PO Date</label>
-              <input
-                id="edit-po-date"
-                type="date"
-                className={`form-control ${fieldErrors.po_date ? 'input-error' : ''}`}
-                value={poDate}
-                onChange={(e) => {
-                  setPoDate(e.target.value);
-                  clearFieldError('po_date');
-                }}
-              />
-              {fieldErrors.po_date && (
-                <div className="field-error">{fieldErrors.po_date}</div>
-              )}
-            </div>
-            <div className="form-group">
-              <label htmlFor="edit-vendor">Vendor Name</label>
-              <input
-                id="edit-vendor"
-                type="text"
-                className={`form-control ${fieldErrors.vendor_name ? 'input-error' : ''}`}
-                value={vendorName}
-                onChange={(e) => {
-                  setVendorName(e.target.value);
-                  clearFieldError('vendor_name');
-                }}
-              />
-              {fieldErrors.vendor_name && (
-                <div className="field-error">{fieldErrors.vendor_name}</div>
-              )}
-            </div>
-            <div className="form-group">
-              <label htmlFor="edit-total">PO Total (₹)</label>
-              <input
-                id="edit-total"
-                type="text"
-                className={`form-control ${fieldErrors.document_total ? 'input-error' : ''}`}
-                value={documentTotal}
-                onChange={(e) => {
-                  setDocumentTotal(e.target.value);
-                  clearFieldError('document_total');
-                }}
-              />
-              {fieldErrors.document_total && (
-                <div className="field-error">{fieldErrors.document_total}</div>
-              )}
-            </div>
-          </div>
-
-          <div className="line-items-header">
-            <strong>Line Items</strong>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() =>
-                setLineItems((prev) => [
-                  ...prev,
-                  { sku: '', description: '', quantity: '', unit_price: '', line_total: '' },
-                ])
-              }
-            >
-              + Add Row
-            </button>
-          </div>
-
-          {lineItems.length > 0 && (
-            <div className="table-wrap" style={{ marginBottom: 16 }}>
-              <table className="po-table compact-table">
-                <thead>
-                  <tr>
-                    <th>SKU</th>
-                    <th>Description</th>
-                    <th>Qty</th>
-                    <th>Unit Price</th>
-                    <th>Line Total</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {lineItems.map((item, idx) => (
-                    <tr key={idx}>
-                      <td>
-                        <input
-                          type="text"
-                          className="form-control form-control-sm"
-                          value={item.sku}
-                          onChange={(e) => handleLineItemChange(idx, 'sku', e.target.value)}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="text"
-                          className="form-control form-control-sm"
-                          value={item.description}
-                          onChange={(e) =>
-                            handleLineItemChange(idx, 'description', e.target.value)
-                          }
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="text"
-                          className={`form-control form-control-sm ${
-                            fieldErrors.line_items?.[idx]?.quantity ? 'input-error' : ''
-                          }`}
-                          value={item.quantity}
-                          onChange={(e) =>
-                            handleLineItemChange(idx, 'quantity', e.target.value)
-                          }
-                        />
-                        {fieldErrors.line_items?.[idx]?.quantity && (
-                          <div className="field-error">
-                            {fieldErrors.line_items[idx].quantity}
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        <input
-                          type="text"
-                          className={`form-control form-control-sm ${
-                            fieldErrors.line_items?.[idx]?.unit_price ? 'input-error' : ''
-                          }`}
-                          value={item.unit_price}
-                          onChange={(e) =>
-                            handleLineItemChange(idx, 'unit_price', e.target.value)
-                          }
-                        />
-                        {fieldErrors.line_items?.[idx]?.unit_price && (
-                          <div className="field-error">
-                            {fieldErrors.line_items[idx].unit_price}
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        <input
-                          type="text"
-                          className={`form-control form-control-sm ${
-                            fieldErrors.line_items?.[idx]?.line_total ? 'input-error' : ''
-                          }`}
-                          value={item.line_total}
-                          onChange={(e) =>
-                            handleLineItemChange(idx, 'line_total', e.target.value)
-                          }
-                        />
-                        {fieldErrors.line_items?.[idx]?.line_total && (
-                          <div className="field-error">
-                            {fieldErrors.line_items[idx].line_total}
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() =>
-                            setLineItems((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                        >
-                          ×
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          <div className="modal-footer">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setEditing(false)}
-            >
-              Cancel
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={actionBusy}>
-              {actionBusy ? 'Saving Draft...' : 'Save Draft'}
-            </button>
-          </div>
-        </form>
+          <PoForm
+            idPrefix="edit"
+            poNumber={poNumber}
+            setPoNumber={setPoNumber}
+            poDate={poDate}
+            setPoDate={setPoDate}
+            vendorName={vendorName}
+            setVendorName={setVendorName}
+            documentTotal={documentTotal}
+            setDocumentTotal={setDocumentTotal}
+            lineItems={lineItems}
+            setLineItems={setLineItems}
+            fieldErrors={fieldErrors}
+            clearFieldError={clearFieldError}
+            onLineItemChange={handleLineItemChange}
+            submitLabel="Save Draft"
+            submittingLabel="Saving Draft..."
+            submitting={actionBusy}
+            formError={editError}
+            onSubmit={handleSaveEdit}
+            onCancel={() => setEditing(false)}
+          />
+        </div>
       ) : (
         <>
           <div className="detail-grid">

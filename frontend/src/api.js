@@ -97,6 +97,15 @@ export async function createPo(payload) {
   });
 }
 
+export async function uploadPo(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  return request('/api/pos/upload', {
+    method: 'POST',
+    body: formData,
+  });
+}
+
 export async function getPo(id) {
   return request(`/api/pos/${id}`);
 }
@@ -217,4 +226,37 @@ export function validatePoClient(input = {}) {
     errors,
     warnings,
   };
+}
+
+export function formatDateDDMMYYYY(value) {
+  if (!value) return '—';
+  const str = String(value);
+  const match = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) return `${match[3]}-${match[2]}-${match[1]}`;
+  const d = new Date(str);
+  if (Number.isNaN(d.getTime())) return str;
+  return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${d.getFullYear()}`;
+}
+
+export function formatDateTime(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return `${formatDateDDMMYYYY(d.toISOString())} ${d.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  })}`;
+}
+
+export function formatINR(value) {
+  if (value === null || value === undefined || value === '') return '—';
+  const num = Number(value);
+  if (Number.isNaN(num)) return String(value);
+  return `₹${num.toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
